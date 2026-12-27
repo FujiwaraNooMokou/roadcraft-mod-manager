@@ -348,7 +348,7 @@ def _finalize_file_overlay_mod(mod_id, mod_dir, name, pak_files, game_files, sou
 def import_mod_from_zip(zip_path, mod_name=None, pak_path=None):
     """Import an ssl_patch mod or a multi-pak / loose-file file_overlay mod from a .zip (streaming)."""
     if not os.path.isfile(zip_path):
-        raise ValueError(f"Файл не найден: {zip_path}")
+        raise ValueError(f"File not found: {zip_path}")
     base_name = mod_name or os.path.splitext(os.path.basename(zip_path))[0]
 
     with zipfile.ZipFile(zip_path, "r") as z:
@@ -381,9 +381,9 @@ def import_mod_from_zip(zip_path, mod_name=None, pak_path=None):
         if not plan:
             if has_raw_pak:
                 raise ValueError(
-                    f"Архив содержит готовый .pak ({', '.join(has_raw_pak)}), а не отдельные файлы."
+                    f"Archive contains a full .pak ({', '.join(has_raw_pak)}) instead of individual mod files."
                 )
-            raise ValueError("В архиве не найдены файлы для .pak, папки root/... или mod.json (ssl_patch).")
+            raise ValueError("No files found for .pak, root/... folder, or mod.json (ssl_patch).")
 
         ensure_mods_dir()
         mod_id = _unique_mod_id(base_name)
@@ -414,7 +414,7 @@ def import_mod_from_zip(zip_path, mod_name=None, pak_path=None):
 def import_mod_from_folder(folder_path, mod_name=None, pak_path=None):
     """Import an ssl_patch mod or a multi-pak / loose-file file_overlay mod from a folder."""
     if not os.path.isdir(folder_path):
-        raise ValueError(f"Папка не найдена: {folder_path}")
+        raise ValueError(f"Folder not found: {folder_path}")
     base_name = mod_name or os.path.basename(os.path.normpath(folder_path))
 
     for root_dir, _, files in os.walk(folder_path):
@@ -450,8 +450,8 @@ def import_mod_from_folder(folder_path, mod_name=None, pak_path=None):
 
     if not plan:
         if has_raw_pak:
-            raise ValueError(f"В папке найден готовый .pak ({', '.join(has_raw_pak)}), а не отдельные файлы.")
-        raise ValueError("В папке не найдены файлы для .pak, папки root/... или mod.json (ssl_patch).")
+            raise ValueError(f"Folder contains a full .pak ({', '.join(has_raw_pak)}) instead of individual mod files.")
+        raise ValueError("No files found for .pak, root/... folder, or mod.json (ssl_patch).")
 
     ensure_mods_dir()
     mod_id = _unique_mod_id(base_name)
@@ -567,7 +567,7 @@ def analyze_conflicts(ssl_patch_paths_by_name=None):
         if len(mod_names) > 1:
             winner = mod_names[-1]
             if patchers:
-                winner = f"{winner} + {', '.join(patchers)} (динамически поверх)"
+                winner = f"{winner} + {', '.join(patchers)} (dynamic on top)"
             report.append({
                 "path": display_path,
                 "mods": mod_names + patchers,
@@ -578,7 +578,7 @@ def analyze_conflicts(ssl_patch_paths_by_name=None):
             report.append({
                 "path": display_path,
                 "mods": mod_names + patchers,
-                "winner": f"{mod_names[0]} + {', '.join(patchers)} (совместимо)",
+                "winner": f"{mod_names[0]} + {', '.join(patchers)} (compatible)",
                 "kind": "auto_merge",
             })
     return report

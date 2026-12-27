@@ -184,31 +184,31 @@ def inspect_all(game_dir):
 
 
 def cmd_status(game_dir):
-    print(f"Игра: {game_dir}")
+    print(f"Game: {game_dir}")
     if not os.path.isdir(game_dir):
-        print("ОШИБКА: папка игры не найдена. Укажите путь через --game или ROADCRAFT_DIR.")
+        print("ERROR: game folder not found. Specify path via --game or ROADCRAFT_DIR.")
         return 2
-    print(f"Процесс RoadCraft: {'ЗАПУЩЕН' if is_game_running() else 'не запущен'}")
+    print(f"RoadCraft process: {'RUNNING' if is_game_running() else 'not running'}")
     info = inspect_all(game_dir)
     print()
     for name, d in info.items():
         if not d["game_exists"]:
-            st = "ОТСУТСТВУЕТ В ИГРЕ"
+            st = "MISSING IN GAME"
         elif d["game_modded"]:
-            st = "МОДЫ УСТАНОВЛЕНЫ" + (" (совпадает с build/)" if d["game_matches_build"] else " (отличается от build/)")
+            st = "MODS INSTALLED" + (" (matches build/)" if d["game_matches_build"] else " (differs from build/)")
         else:
             if d["game_matches_backup"]:
-                st = "ОРИГИНАЛ (совпадает с backup/)"
+                st = "VANILLA (matches backup/)"
             elif d["backup_exists"]:
-                st = "ОРИГИНАЛ (НОВЕЕ / ОТЛИЧАЕТСЯ от backup/ — игра обновилась!)"
+                st = "VANILLA (NEWER / DIFFERS from backup/ — game updated!)"
             else:
-                st = "ОРИГИНАЛ (backup/ отсутствует)"
+                st = "VANILLA (no backup/)"
         print(f"  {name:<20} {st}")
     return 0
 
 
 def verify_cache_format(game_dir):
-    print("[1/3] Проверка формата .cache текущей версии игры...")
+    print("[1/3] Verifying .cache format for current game version...")
     for name in PAK_RELPATHS:
         gp = game_pak_path(game_dir, name)
         gc = gp + ".cache"
@@ -219,22 +219,22 @@ def verify_cache_format(game_dir):
             orig = f.read()
         if gen != orig:
             raise SystemExit(
-                f"ОШИБКА: формат {name}.cache изменился в обновлении игры! "
-                f"(сгенерировано {len(gen)} байт, в игре {len(orig)} байт). Установка остановлена."
+                f"ERROR: {name}.cache format changed in a game update! "
+                f"(generated {len(gen)} bytes, game has {len(orig)} bytes). Aborting."
             )
-        print(f"  OK: {name}.cache совпадает побайтно ({len(orig)} байт)")
+        print(f"  OK: {name}.cache matches byte-for-byte ({len(orig)} bytes)")
 
 
 def refresh_backup(game_dir):
     verify_cache_format(game_dir)
-    print("[2/3] Обновление backup/ свежими оригиналами игры...")
+    print("[2/3] Refreshing backup/ with clean vanilla game files...")
     os.makedirs(BACKUP_DIR, exist_ok=True)
     backup_hashes = {}
     for name in PAK_RELPATHS:
         gp = game_pak_path(game_dir, name)
         gc = gp + ".cache"
         if is_pak_modded(name, gp):
-            raise SystemExit(f"ОШИБКА: {gp} уже содержит моды, нельзя сохранять его в backup/!")
+            raise SystemExit(f"ERROR: {gp} is already modded and cannot be saved to backup/!")
         dst_pak = os.path.join(BACKUP_DIR, name)
         dst_cache = dst_pak + ".cache"
         shutil.copy2(gp, dst_pak)
@@ -244,7 +244,7 @@ def refresh_backup(game_dir):
             with open(dst_cache, "wb") as f:
                 f.write(pak_cache.build_cache(dst_pak))
         backup_hashes[name] = sha256_file(dst_pak)
-        print(f"  backup/{name} обновлён ({os.path.getsize(dst_pak)} байт)")
+        print(f"  backup/{name} updated ({os.path.getsize(dst_pak)} bytes)")
 
     state = load_state()
     state["backup_sha256"] = backup_hashes
@@ -254,7 +254,7 @@ def refresh_backup(game_dir):
 
 
 def refresh_ssl_corpus_and_db(game_dir):
-    print("[3/3] Распаковка SSL-корпуса, исходников и пересборка analysis/classdb.json...")
+    print("[3/3] Extracting SSL corpus & sources and rebuilding analysis/classdb.json...")
     tmp_corpus = CORPUS_DIR + "_new"
     if os.path.exists(tmp_corpus):
         shutil.rmtree(tmp_corpus)
@@ -271,11 +271,11 @@ def refresh_ssl_corpus_and_db(game_dir):
     if os.path.exists(CORPUS_DIR):
         shutil.rmtree(CORPUS_DIR)
     os.replace(tmp_corpus, CORPUS_DIR)
-    print(f"  Распаковано {count_bin} файлов _release.sslbin")
+    print(f"  Extracted {count_bin} _release.sslbin files")
 
     non_retail = os.path.join(game_dir, NON_RETAIL_RELPATH)
     if not os.path.isfile(non_retail):
-        raise SystemExit(f"ОШИБКА: не найден {non_retail} (нужен для компиляции SSL-модов).")
+        raise SystemExit(f"ERROR: {non_retail} not found (required for compiling SSL mods).")
     tmp_src = SSL_SRC_DIR + "_new"
     if os.path.exists(tmp_src):
         shutil.rmtree(tmp_src)
@@ -292,7 +292,7 @@ def refresh_ssl_corpus_and_db(game_dir):
     if os.path.exists(SSL_SRC_DIR):
         shutil.rmtree(SSL_SRC_DIR)
     os.replace(tmp_src, SSL_SRC_DIR)
-    print(f"  Распаковано {count_src} исходников (.ssc/.ssl)")
+    print(f"  Extracted {count_src} source files (.ssc/.ssl)")
 
     db = sslbin_classdb.build(CORPUS_DIR)
     sslbin_classdb.add_source_attrs(db, SSL_SRC_DIR)
@@ -301,7 +301,7 @@ def refresh_ssl_corpus_and_db(game_dir):
     with open(tmp_db, "w", encoding="utf-8") as f:
         json.dump(db, f)
     os.replace(tmp_db, CLASSDB_PATH)
-    print(f"  Классов в базе: {len(db) - ('__dups__' in db)}, дубликатов: {len(db.get('__dups__', {}))}")
+    print(f"  Classes in DB: {len(db) - ('__dups__' in db)}, duplicates: {len(db.get('__dups__', {}))}")
 
     state = load_state()
     state["ssl_db_matches_backup"] = True
@@ -311,7 +311,7 @@ def refresh_ssl_corpus_and_db(game_dir):
 def run_build_and_verify(game_dir, force_ssl_db=False):
     pak_overlays, _, game_files_map, ssl_mods, enabled_ids = mod_registry.collect_enabled_mods()
     if not enabled_ids:
-        print("\nНет включённых модов — сборка не требуется (будут использованы оригиналы).")
+        print("\nNo enabled mods — build skipped (vanilla files will be used).")
         return {"built_paks": [], "game_files": {}, "enabled_ids": []}
 
     need_ssl_db = any(m.get("new_modules") or m.get("entry_hooks") for m in ssl_mods)
@@ -325,10 +325,10 @@ def run_build_and_verify(game_dir, force_ssl_db=False):
         refresh_ssl_corpus_and_db(game_dir)
 
     pak_file_count = sum(len(v) for v in pak_overlays.values())
-    print("\nСборка и проверка модов...")
+    print("\nBuilding and verifying mods...")
     print(
-        f"  Активных модов: {len(enabled_ids)} "
-        f"(SSL/патч: {len(ssl_mods)}, файлов в .pak: {pak_file_count}, файлов в root/: {len(game_files_map)})"
+        f"  Active mods: {len(enabled_ids)} "
+        f"(SSL/patch: {len(ssl_mods)}, .pak files: {pak_file_count}, root/ files: {len(game_files_map)})"
     )
 
     built_paks = mod_builder.build_paks(
@@ -342,32 +342,32 @@ def run_build_and_verify(game_dir, force_ssl_db=False):
         ssl_src_dir=SSL_SRC_DIR if need_ssl_db else None,
     )
 
-    print("\nФинальная проверка собранных паков...")
+    print("\nValidating built .pak files...")
     build_hashes = {}
     for name in built_paks:
         bp = os.path.join(BUILD_DIR, name)
         cache_bytes = pak_cache.build_cache(bp)
         if not cache_bytes:
-            raise SystemExit(f"ОШИБКА: пустой кэш для build/{name}!")
+            raise SystemExit(f"ERROR: empty cache for build/{name}!")
         build_hashes[name] = sha256_file(bp)
-        print(f"  OK: build/{name} валиден (cache: {len(cache_bytes)} байт)")
+        print(f"  OK: build/{name} valid (cache: {len(cache_bytes)} bytes)")
 
     state = load_state()
     state["build_sha256"] = build_hashes
     state["build_updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     state["build_enabled_mods"] = enabled_ids
     save_state(state)
-    print("\nВСЕ ПРОВЕРКИ ПРОЙДЕНЫ: сборка совместима с текущей версией игры.")
+    print("\nALL CHECKS PASSED: build is compatible with the current game version.")
     return {"built_paks": built_paks, "game_files": game_files_map, "enabled_ids": enabled_ids}
 
 
 def prepare_and_build(game_dir, force=False):
     if not os.path.isdir(game_dir):
-        raise SystemExit(f"ОШИБКА: папка игры не найдена: {game_dir}")
+        raise SystemExit(f"ERROR: game folder not found: {game_dir}")
     info = inspect_all(game_dir)
     modded_flags = [d["game_modded"] for d in info.values()]
     if any(x is None for x in modded_flags):
-        raise SystemExit("ОШИБКА: не все .pak-файлы найдены в папке игры.")
+        raise SystemExit("ERROR: some .pak files are missing in the game folder.")
 
     need_refresh = force
     any_modded = any(modded_flags)
@@ -375,25 +375,25 @@ def prepare_and_build(game_dir, force=False):
         for name, d in info.items():
             if not d["game_modded"] and not d["game_matches_backup"]:
                 raise SystemExit(
-                    f"ОШИБКА: смешанное состояние — {name} обновился в игре, пока другие паки с модами. "
-                    "Выполните проверку целостности файлов в Steam, затем повторите."
+                    f"ERROR: mixed state — {name} was updated in the game while other paks are modded. "
+                    "Verify integrity of game files in Steam, then try again."
                 )
-        print("В игре уже установлены моды. Используем существующий backup/ для пересборки.")
+        print("Mods are already installed in the game. Using existing backup/ to rebuild.")
         if any(not d["backup_exists"] or d["backup_modded"] for d in info.values()):
             raise SystemExit(
-                "ОШИБКА: backup/ отсутствует или повреждён, а в игре уже стоят моды. "
-                "Сделайте проверку целостности файлов в Steam, затем повторите."
+                "ERROR: backup/ is missing or corrupted while the game is modded. "
+                "Verify integrity of game files in Steam, then try again."
             )
     else:
         if not all(d["game_matches_backup"] for d in info.values()):
-            print("Обнаружено обновление игры (или первый запуск)! Обновляем backup/...")
+            print("Game update (or first run) detected! Updating backup/...")
             need_refresh = True
         else:
-            print("Оригиналы в игре совпадают с backup/. Обновление игры не обнаружено.")
+            print("Vanilla files match backup/. No game update detected.")
 
     if need_refresh:
         if any_modded:
-            raise SystemExit("ОШИБКА: нельзя обновлять backup/ из игры, пока установлены моды (сначала выполните uninstall).")
+            raise SystemExit("ERROR: cannot refresh backup/ while mods are installed (run uninstall first).")
         refresh_backup(game_dir)
 
     return run_build_and_verify(game_dir, force_ssl_db=force)
@@ -401,7 +401,7 @@ def prepare_and_build(game_dir, force=False):
 
 def cmd_check(game_dir, force=False):
     prepare_and_build(game_dir, force=force)
-    print("\nРежим check: файлы игры НЕ изменялись. Для установки выполните команду 'install'.")
+    print("\nCheck mode: game files were NOT modified. Use 'install' to apply.")
     return 0
 
 
@@ -453,7 +453,7 @@ def _sync_game_files(game_dir, game_files_map):
         copied += 1
 
     if copied or skipped or removed:
-        print(f"  Файлы игры (root/...): скопировано {copied}, уже актуальны {skipped}, удалено {removed}")
+        print(f"  Game files (root/...): copied {copied}, up to date {skipped}, removed {removed}")
     return sorted(new_files)
 
 
@@ -470,13 +470,13 @@ def _remove_installed_game_files(game_dir):
             removed += 1
     _cleanup_empty_dirs(game_dir, prev_files)
     if removed:
-        print(f"  Удалено {removed} внешних файлов модов из root/...")
+        print(f"  Removed {removed} loose mod files from root/...")
     return removed
 
 
 def cmd_install(game_dir, force=False):
     if is_game_running():
-        raise SystemExit("ОШИБКА: сначала закройте RoadCraft!")
+        raise SystemExit("ERROR: please close RoadCraft first!")
     res = prepare_and_build(game_dir, force=force)
     built_set = set(res["built_paks"])
     game_files_map = res.get("game_files") or {}
@@ -484,7 +484,7 @@ def cmd_install(game_dir, force=False):
     if not built_set and not game_files_map:
         return cmd_uninstall(game_dir)
 
-    print("\nУстановка собранных паков в игру и генерация .cache...")
+    print("\nInstalling built paks to the game and regenerating .cache...")
     for name in PAK_RELPATHS:
         dst = game_pak_path(game_dir, name)
         dst_cache = dst + ".cache"
@@ -494,7 +494,7 @@ def cmd_install(game_dir, force=False):
             cache_bytes = pak_cache.build_cache(dst)
             with open(dst_cache, "wb") as f:
                 f.write(cache_bytes)
-            print(f"  Установлен {name} (+ .cache {len(cache_bytes)} байт)")
+            print(f"  Installed {name} (+ .cache {len(cache_bytes)} bytes)")
         else:
             bp = os.path.join(BACKUP_DIR, name)
             bc = bp + ".cache"
@@ -505,7 +505,7 @@ def cmd_install(game_dir, force=False):
                 else:
                     with open(dst_cache, "wb") as f:
                         f.write(pak_cache.build_cache(dst))
-                print(f"  Восстановлен оригинал {name}")
+                print(f"  Restored vanilla {name}")
 
     installed_game_files = _sync_game_files(game_dir, game_files_map)
 
@@ -514,40 +514,40 @@ def cmd_install(game_dir, force=False):
     state["installed_mods"] = res["enabled_ids"]
     state["installed_game_files"] = installed_game_files
     save_state(state)
-    print("\nГотово! Выбранные моды безопасно применены.")
+    print("\nDone! Selected mods have been safely applied.")
     return 0
 
 
 def cmd_uninstall(game_dir):
     if is_game_running():
-        raise SystemExit("ОШИБКА: сначала закройте RoadCraft!")
+        raise SystemExit("ERROR: please close RoadCraft first!")
     if not os.path.isdir(game_dir):
-        raise SystemExit(f"ОШИБКА: папка игры не найдена: {game_dir}")
+        raise SystemExit(f"ERROR: game folder not found: {game_dir}")
 
     info = inspect_all(game_dir)
     modded_flags = [d["game_modded"] for d in info.values()]
     if any(x is None for x in modded_flags):
-        raise SystemExit("ОШИБКА: не все .pak-файлы найдены в папке игры.")
+        raise SystemExit("ERROR: some .pak files are missing in the game folder.")
 
     state = load_state()
     has_game_files = bool(state.get("installed_game_files"))
     if not any(modded_flags) and not has_game_files:
-        print("Моды уже не установлены (в игре оригинальные файлы). Откат не требуется, файлы игры не тронуты.")
+        print("No mods installed (game already has vanilla files). Nothing to restore.")
         return 0
 
     if any(modded_flags):
         for name, d in info.items():
             if not d["backup_exists"]:
-                raise SystemExit(f"ОШИБКА: не найден backup/{name}. Восстановите игру через проверку файлов в Steam.")
+                raise SystemExit(f"ERROR: backup/{name} not found. Verify integrity of game files in Steam.")
             if d["backup_modded"]:
-                raise SystemExit(f"ОШИБКА: backup/{name} сам содержит моды! Восстановите игру через проверку файлов в Steam.")
+                raise SystemExit(f"ERROR: backup/{name} is modded! Verify integrity of game files in Steam.")
             if not d["game_modded"] and not d["game_matches_backup"]:
                 raise SystemExit(
-                    f"ОШИБКА: {name} в игре уже обновлён, а другие паки с модами. "
-                    "Восстановите игру через проверку файлов в Steam."
+                    f"ERROR: {name} was updated in the game while other paks are modded. "
+                    "Verify integrity of game files in Steam."
                 )
 
-        print("Восстановление оригинальных файлов из backup/...")
+        print("Restoring vanilla files from backup/...")
         for name in PAK_RELPATHS:
             bp = os.path.join(BACKUP_DIR, name)
             bc = bp + ".cache"
@@ -559,7 +559,7 @@ def cmd_uninstall(game_dir):
             else:
                 with open(gc, "wb") as f:
                     f.write(pak_cache.build_cache(gp))
-            print(f"  Восстановлен {name} (+ .cache)")
+            print(f"  Restored {name} (+ .cache)")
 
     _remove_installed_game_files(game_dir)
 
@@ -567,7 +567,7 @@ def cmd_uninstall(game_dir):
     state["installed_mods"] = []
     state["installed_game_files"] = []
     save_state(state)
-    print("\nГотово! Все моды удалены, оригинальные файлы игры восстановлены.")
+    print("\nDone! All mods removed and vanilla game files restored.")
     return 0
 
 
@@ -576,10 +576,10 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    p = argparse.ArgumentParser(description="Универсальный менеджер модов для RoadCraft")
+    p = argparse.ArgumentParser(description="Universal RoadCraft Mod Manager")
     p.add_argument("action", choices=["status", "check", "install", "update", "uninstall", "restore"])
-    p.add_argument("--game", default=DEFAULT_GAME_DIR, help="Путь к папке игры RoadCraft")
-    p.add_argument("--force", action="store_true", help="Принудительно пересобрать корпус и базу классов")
+    p.add_argument("--game", default=DEFAULT_GAME_DIR, help="Path to RoadCraft game folder")
+    p.add_argument("--force", action="store_true", help="Force rebuild of SSL corpus and class DB")
     args = p.parse_args()
 
     if args.action == "status":

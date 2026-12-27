@@ -107,10 +107,10 @@ def create_backup(save_dir, slots=None, label="", active_mods=None):
     """Create a compressed backup of selected SLOT_* folders (or all SLOT_* if slots is None)."""
     live = list_live_slots(save_dir)
     if not live:
-        raise ValueError(f"В папке '{save_dir}' не найдены слоты сохранений (SLOT_0, SLOT_1, ...).")
+        raise ValueError(f"No save slots (SLOT_0, SLOT_1, ...) found in '{save_dir}'.")
     selected = [s for s in live if (slots is None or s["name"] in slots)]
     if not selected:
-        raise ValueError("Не выбрано ни одного слота для резервного копирования.")
+        raise ValueError("No save slots selected for backup.")
 
     os.makedirs(SAVE_BACKUPS_DIR, exist_ok=True)
     ts = time.strftime("%Y%m%d_%H%M%S")
@@ -137,7 +137,7 @@ def create_backup(save_dir, slots=None, label="", active_mods=None):
 
     rec = {
         "id": bid,
-        "label": label.strip() or f"Бэкап ({', '.join(s['name'] for s in selected)})",
+        "label": label.strip() or f"Backup ({', '.join(s['name'] for s in selected)})",
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "slots": [s["name"] for s in selected],
         "file_count": file_count,
@@ -157,20 +157,20 @@ def restore_backup(backup_id, save_dir, auto_safety_backup=True, active_mods=Non
     Creates an automatic safety backup of the affected live slots first.
     """
     if not save_dir or not os.path.isdir(save_dir):
-        raise ValueError(f"Папка сохранений не найдена: {save_dir}")
+        raise ValueError(f"Save folder not found: {save_dir}")
 
     items = _load_index()
     rec = next((x for x in items if x["id"] == backup_id), None)
     if not rec:
-        raise ValueError(f"Бэкап '{backup_id}' не найден.")
+        raise ValueError(f"Backup '{backup_id}' not found.")
 
     zip_path = os.path.join(SAVE_BACKUPS_DIR, rec["zip_file"])
     if not os.path.isfile(zip_path):
-        raise ValueError(f"Файл бэкапа отсутствует: {zip_path}")
+        raise ValueError(f"Backup archive missing: {zip_path}")
 
     slots_in_zip = rec.get("slots", [])
     if not slots_in_zip:
-        raise ValueError("В метаданных бэкапа нет списка слотов.")
+        raise ValueError("Backup metadata has no slot list.")
 
     safety_rec = None
     if auto_safety_backup:
@@ -180,14 +180,14 @@ def restore_backup(backup_id, save_dir, auto_safety_backup=True, active_mods=Non
             safety_rec = create_backup(
                 save_dir,
                 slots=overlap,
-                label=f"[Авто] Перед откатом к '{rec['label']}'",
+                label=f"[Auto] Before restoring '{rec['label']}'",
                 active_mods=active_mods,
             )
 
     # Extract each slot cleanly (only replacing the backed-up SLOT_* directories)
     for slot_name in slots_in_zip:
         if not SLOT_RE.match(slot_name):
-            raise ValueError(f"Некорректное имя слота в бэкапе: {slot_name}")
+            raise ValueError(f"Invalid slot name in backup: {slot_name}")
         target_slot = os.path.join(save_dir, slot_name)
         if os.path.isdir(target_slot):
             shutil.rmtree(target_slot)
