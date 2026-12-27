@@ -1,0 +1,15 @@
+# Generated locally from the user's own RoadCraft installation (never commit!)
+backup/
+build/
+corpus/
+ssl_src/
+analysis/
+mods/
+save_backups/
+
+# Python / OS
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
