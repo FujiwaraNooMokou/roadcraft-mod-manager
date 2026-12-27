@@ -315,83 +315,118 @@ def predict_ssl_patch_paths(orig_other, mod_meta):
 
 
 def build_paks(orig_ssl, orig_res, orig_other, out_dir, other_overlay=None,
-               ssl_patch_mods=None, dbpath=None, ssl_src_dir=None):
+               ssl_patch_mods=None, dbpath=None, ssl_src_dir=None, pak_overlays=None):
     """Build modified paks into out_dir. Returns list of built pak names."""
     os.makedirs(out_dir, exist_ok=True)
     ssl_patch_mods = list(ssl_patch_mods or [])
+    overlays = {
+        "default_ssl.pak": dict((pak_overlays or {}).get("default_ssl.pak") or {}),
+        "resources.pak": dict((pak_overlays or {}).get("resources.pak") or {}),
+        "default_other.pak": dict((pak_overlays or {}).get("default_other.pak") or {}),
+    }
+    if other_overlay:
+        overlays["default_other.pak"].update(other_overlay)
     built = []
 
-    # 1. Compile SSL modules & entry hooks if any ssl_patch mod is active
-    has_ssl_changes = any(m.get("new_modules") or m.get("entry_hooks") for m in ssl_patch_mods)
-    if has_ssl_changes:
-        db = json.load(open(dbpath, encoding="utf-8"))
-        zs, zr = zipfile.ZipFile(orig_ssl), zipfile.ZipFile(orig_res)
+    # 1. Build default_ssl.pak and/or resources.pak (file overlays + dynamic ssl_patch)
+    has_ssl_patch = any(m.get("new_modules") or m.get("entry_hooks") for m in ssl_patch_mods)
+    ssl_overlay = overlays["default_ssl.pak"]
+    res_overlay = overlays["resources.pak"]
+
+    if has_ssl_patch or ssl_overlay or res_overlay:
+        zs = zipfile.ZipFile(orig_ssl)
+        zr = zipfile.ZipFile(orig_res)
+        ssl_names = set(zs.namelist())
         res_names = set(zr.namelist())
         ssl_add, ssl_repl, res_add, res_repl = {}, {}, {}, {}
-        new_resources = {}
-        hooks_by_target = {}
 
-        for m in ssl_patch_mods:
-            mod_dir = m["_dir"]
-            for rel in m.get("new_modules", []):
-                src_path = os.path.join(mod_dir, "ssl", rel.replace("/", os.sep))
-                src = open(src_path, encoding="utf-8").read()
+        for rel, data in ssl_overlay.items():
+            if rel in ssl_names:
+                ssl_repl[rel] = data
+            else:
+                ssl_add[rel] = data
+        if ssl_overlay:
+            print(f"overlay default_ssl.pak: {len(ssl_repl)} replaced, {len(ssl_add)} added from external mods")
+
+        for rel, data in res_overlay.items():
+            if rel in res_names:
+                res_repl[rel] = data
+            else:
+                res_add[rel] = data
+                res_names.add(rel)
+        if res_overlay:
+            print(f"overlay resources.pak: {len(res_repl)} replaced, {len(res_add)} added from external mods")
+
+        if has_ssl_patch:
+            db = json.load(open(dbpath, encoding="utf-8"))
+            new_resources = {}
+            hooks_by_target = {}
+
+            for m in ssl_patch_mods:
+                mod_dir = m["_dir"]
+                for rel in m.get("new_modules", []):
+                    src_path = os.path.join(mod_dir, "ssl", rel.replace("/", os.sep))
+                    src = open(src_path, encoding="utf-8").read()
+                    modname = module_name(rel)
+                    body = sslc.compile_source(src, modname, db)
+                    mod = Module("<new>", sslc.wrap(body))
+                    for name, entry in class_entries(mod, modname):
+                        if name in db:
+                            raise SystemExit(f"{rel}: class {name} already exists in the game")
+                        db[name] = entry
+                    base = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+                    path = "ssl/" + rel.rsplit(".", 1)[0]
+                    for cfg in ("release", "profile"):
+                        ssl_add[f"{path}_{cfg}.sslbin"] = sslc.wrap(body)
+                    ext = rel.rsplit(".", 1)[1]
+                    links = ["res://spdb/full.spdb.resource"] + [
+                        "res://" + resource_of(res_names | set(new_resources.values()), imp)
+                        for imp in sslc.P.parse(src).imports
+                    ]
+                    desc = f"{path}.{ext}.resource"
+                    res_add[desc] = descriptor(modname, base, ext, sorted(links))
+                    new_resources[modname] = desc
+                    res_names.add(desc)
+                    print(f"new     [{m['name']}] {rel}: {len(body)} bytes, classes {[n for n, _ in class_entries(mod, modname)]}")
+
+                for h in m.get("entry_hooks", []):
+                    hooks_by_target.setdefault(h["target"], []).append(h)
+
+            for rel, hooks in hooks_by_target.items():
+                vanilla_path = os.path.join(ssl_src_dir, "ssl", rel.replace("/", os.sep))
+                if not os.path.isfile(vanilla_path):
+                    raise SystemExit(f"entry_hook: vanilla source not found: {vanilla_path}")
+                vanilla_src = open(vanilla_path, encoding="utf-8").read()
+                patched_src = apply_entry_hooks(vanilla_src, hooks)
                 modname = module_name(rel)
-                body = sslc.compile_source(src, modname, db)
-                mod = Module("<new>", sslc.wrap(body))
-                for name, entry in class_entries(mod, modname):
-                    if name in db:
-                        raise SystemExit(f"{rel}: class {name} already exists in the game")
-                    db[name] = entry
-                base = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+                body = sslc.compile_source(patched_src, modname, db)
                 path = "ssl/" + rel.rsplit(".", 1)[0]
+                orig = zs.read(f"{path}_release.sslbin")
+                allowed = {h["function"] for h in hooks}
+                changed = check_patched(rel, body, orig[16:], allowed)
                 for cfg in ("release", "profile"):
-                    ssl_add[f"{path}_{cfg}.sslbin"] = sslc.wrap(body)
-                ext = rel.rsplit(".", 1)[1]
-                links = ["res://spdb/full.spdb.resource"] + [
-                    "res://" + resource_of(res_names | set(new_resources.values()), imp)
-                    for imp in sslc.P.parse(src).imports
-                ]
-                desc = f"{path}.{ext}.resource"
-                res_add[desc] = descriptor(modname, base, ext, sorted(links))
-                new_resources[modname] = desc
-                res_names.add(desc)
-                print(f"new     [{m['name']}] {rel}: {len(body)} bytes, classes {[n for n, _ in class_entries(mod, modname)]}")
-
-            for h in m.get("entry_hooks", []):
-                hooks_by_target.setdefault(h["target"], []).append(h)
-
-        for rel, hooks in hooks_by_target.items():
-            vanilla_path = os.path.join(ssl_src_dir, "ssl", rel.replace("/", os.sep))
-            if not os.path.isfile(vanilla_path):
-                raise SystemExit(f"entry_hook: vanilla source not found: {vanilla_path}")
-            vanilla_src = open(vanilla_path, encoding="utf-8").read()
-            patched_src = apply_entry_hooks(vanilla_src, hooks)
-            modname = module_name(rel)
-            body = sslc.compile_source(patched_src, modname, db)
-            path = "ssl/" + rel.rsplit(".", 1)[0]
-            orig = zs.read(f"{path}_release.sslbin")
-            allowed = {h["function"] for h in hooks}
-            changed = check_patched(rel, body, orig[16:], allowed)
-            for cfg in ("release", "profile"):
-                hdr = zs.read(f"{path}_{cfg}.sslbin")[:16]
-                ssl_repl[f"{path}_{cfg}.sslbin"] = hdr[:12] + struct.pack("<I", len(body)) + body
-            imports = sslc.P.parse(patched_src).imports
-            desc = f"{path}.{rel.rsplit('.', 1)[1]}.resource"
-            res_repl[desc] = add_links(
-                zr.read(desc),
-                ["res://" + new_resources[im] for im in imports if im in new_resources],
-            )
-            print(f"patched {rel}: changed {changed}")
+                    hdr = zs.read(f"{path}_{cfg}.sslbin")[:16]
+                    ssl_repl[f"{path}_{cfg}.sslbin"] = hdr[:12] + struct.pack("<I", len(body)) + body
+                imports = sslc.P.parse(patched_src).imports
+                desc = f"{path}.{rel.rsplit('.', 1)[1]}.resource"
+                base_desc = res_repl.get(desc) or zr.read(desc)
+                res_repl[desc] = add_links(
+                    base_desc,
+                    ["res://" + new_resources[im] for im in imports if im in new_resources],
+                )
+                print(f"patched {rel}: changed {changed}")
 
         zs.close()
         zr.close()
-        print("wrote", rebuild(orig_ssl, os.path.join(out_dir, "default_ssl.pak"), ssl_repl, ssl_add), "build/default_ssl.pak")
-        print("wrote", rebuild(orig_res, os.path.join(out_dir, "resources.pak"), res_repl, res_add), "build/resources.pak")
-        built.extend(["default_ssl.pak", "resources.pak"])
+        if ssl_repl or ssl_add:
+            print("wrote", rebuild(orig_ssl, os.path.join(out_dir, "default_ssl.pak"), ssl_repl, ssl_add), "build/default_ssl.pak")
+            built.append("default_ssl.pak")
+        if res_repl or res_add:
+            print("wrote", rebuild(orig_res, os.path.join(out_dir, "resources.pak"), res_repl, res_add), "build/resources.pak")
+            built.append("resources.pak")
 
     # 2. Build default_other.pak (file overlays + dynamic ssl_patch edits)
-    overlay = dict(other_overlay or {})
+    overlay = overlays["default_other.pak"]
     has_other_patch = bool(overlay) or any(
         m.get("keymap_commands") or (m.get("truck_routing") or {}).get("enabled")
         for m in ssl_patch_mods

@@ -279,7 +279,7 @@ class ModManagerApp(tk.Tk):
         conf_wrap = ttk.Frame(tab_conf, style="Card.TFrame")
         conf_wrap.pack(fill="both", expand=True)
         self.conf_tree = ttk.Treeview(conf_wrap, columns=("path", "mods", "winner"), show="headings", height=7)
-        self.conf_tree.heading("path", text="Файл внутри default_other.pak")
+        self.conf_tree.heading("path", text="Файл / путь")
         self.conf_tree.heading("mods", text="Моды")
         self.conf_tree.heading("winner", text="Итог")
         self.conf_tree.column("path", width=230)
@@ -595,6 +595,8 @@ class ModManagerApp(tk.Tk):
             meta_lines.append(f"Последняя сборка build/: {state['build_updated_at']}")
         if state.get("installed_at"):
             meta_lines.append(f"Последняя установка в игру: {state['installed_at']}")
+        if state.get("installed_game_files"):
+            meta_lines.append(f"Установлено внешних файлов в root/: {len(state['installed_game_files'])}")
         self.state_meta_label.configure(text="\n".join(meta_lines) if meta_lines else "История установок пока пуста.")
         self._refresh_mod_list()
 
@@ -610,12 +612,15 @@ class ModManagerApp(tk.Tk):
         conflicted_names = {m for c in conflicts if c["kind"] == "conflict" for m in c["mods"]}
 
         state = mod_manager.load_state()
-        game_has_mods = bool(self.last_pak_info and any(d.get("game_modded") for d in self.last_pak_info.values()))
+        game_has_mods = bool(
+            (self.last_pak_info and any(d.get("game_modded") for d in self.last_pak_info.values()))
+            or state.get("installed_game_files")
+        )
         installed_ids = set(state.get("installed_mods", [])) if game_has_mods else set()
 
         for m in mods:
             chk = "✓" if m["enabled"] else "☐"
-            kind_txt = "SSL/патч" if m["type"] == "ssl_patch" else f"{len(m.get('files', []))} ф."
+            kind_txt = "SSL/патч" if m["type"] == "ssl_patch" else f"{mod_registry.count_mod_files(m)} ф."
             in_game = m["id"] in installed_ids
             if m["enabled"]:
                 if m["name"] in conflicted_names:
@@ -675,33 +680,45 @@ class ModManagerApp(tk.Tk):
             for p in mod_builder.predict_ssl_patch_paths(orig_other, meta):
                 self.files_list.insert("end", f"[патч]      {p}")
         else:
-            for p in meta.get("files", []):
-                self.files_list.insert("end", p)
+            pak_map = mod_registry.get_mod_pak_files(meta)
+            for pak_name in ("default_ssl.pak", "resources.pak", "default_other.pak"):
+                for p in pak_map.get(pak_name, []):
+                    self.files_list.insert("end", f"[{pak_name}] {p}")
+            for pak_name, rels in pak_map.items():
+                if pak_name not in ("default_ssl.pak", "resources.pak", "default_other.pak"):
+                    for p in rels:
+                        self.files_list.insert("end", f"[{pak_name}] {p}")
+            for p in mod_registry.get_mod_game_files(meta):
+                self.files_list.insert("end", f"[root] {p}")
 
     # --- Mod Actions ---
     def _import_zip(self):
         path = filedialog.askopenfilename(title="Выберите ZIP-архив мода", filetypes=[("ZIP archives", "*.zip")])
         if not path:
             return
-        try:
-            meta = mod_registry.import_mod_from_zip(path, pak_path=self._best_other_pak())
-            self._append_log(f"Импортирован мод '{meta['name']}' (тип: {meta['type']}).\n")
+        pak_hint = self._best_other_pak()
+
+        def task():
+            meta = mod_registry.import_mod_from_zip(path, pak_path=pak_hint)
+            cnt = mod_registry.count_mod_files(meta)
+            print(f"Импортирован мод '{meta['name']}' (тип: {meta['type']}, файлов: {cnt}).")
             self.ssl_paths_cache.clear()
-            self.refresh_all()
-        except Exception as e:
-            messagebox.showerror("Ошибка импорта", str(e))
+
+        self._run_bg("Импорт ZIP-мода", task)
 
     def _import_folder(self):
         path = filedialog.askdirectory(title="Выберите папку мода")
         if not path:
             return
-        try:
-            meta = mod_registry.import_mod_from_folder(path, pak_path=self._best_other_pak())
-            self._append_log(f"Импортирован мод '{meta['name']}' (тип: {meta['type']}).\n")
+        pak_hint = self._best_other_pak()
+
+        def task():
+            meta = mod_registry.import_mod_from_folder(path, pak_path=pak_hint)
+            cnt = mod_registry.count_mod_files(meta)
+            print(f"Импортирован мод '{meta['name']}' (тип: {meta['type']}, файлов: {cnt}).")
             self.ssl_paths_cache.clear()
-            self.refresh_all()
-        except Exception as e:
-            messagebox.showerror("Ошибка импорта", str(e))
+
+        self._run_bg("Импорт папки мода", task)
 
     def _toggle_selected(self):
         sel = self.mod_tree.selection()

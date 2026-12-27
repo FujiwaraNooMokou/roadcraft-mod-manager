@@ -1,7 +1,8 @@
 """Universal mod registry, importer, load order, and conflict analyzer for RoadCraft Mod Manager.
 
 Supports two mod formats under mods/<mod_id>/:
-  1. 'file_overlay' — regular Nexus Mods files for default_other.pak (in files/...)
+  1. 'file_overlay' — Nexus Mods files for default_other.pak, default_ssl.pak, resources.pak,
+                      plus optional loose game files under root/... (e.g. root/rollon_minimap/*.png)
   2. 'ssl_patch'    — dynamic SSL/patch mods with a declarative mod.json + ssl/... sources
 """
 import json
@@ -16,9 +17,16 @@ ROOT = os.path.dirname(TOOLS_DIR)
 MODS_DIR = os.path.join(ROOT, "mods")
 LOAD_ORDER_PATH = os.path.join(MODS_DIR, "load_order.json")
 SETTINGS_PATH = os.path.join(MODS_DIR, "settings.json")
-BACKUP_OTHER_PAK = os.path.join(ROOT, "backup", "default_other.pak")
+BACKUP_DIR = os.path.join(ROOT, "backup")
+BACKUP_OTHER_PAK = os.path.join(BACKUP_DIR, "default_other.pak")
 
-IGNORE_EXTS = (".txt", ".md", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".url", ".lnk", ".ini")
+SUPPORTED_PAKS = ("default_other.pak", "default_ssl.pak", "resources.pak")
+
+IGNORE_EXTS = (
+    ".txt", ".md", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif",
+    ".url", ".lnk", ".ini", ".py", ".bat", ".cmd", ".ps1", ".exe", ".dll",
+)
+SYSTEM_JUNK = {".ds_store", "thumbs.db", "desktop.ini"}
 
 
 def ensure_mods_dir():
@@ -103,6 +111,43 @@ def get_mod_meta(mod_id):
     return meta
 
 
+def get_mod_pak_files(meta):
+    """Return {pak_name: [rel_path, ...]} for a file_overlay mod (backwards compatible)."""
+    if meta.get("type") != "file_overlay":
+        return {}
+    if isinstance(meta.get("pak_files"), dict):
+        return {k: list(v) for k, v in meta["pak_files"].items() if v}
+    legacy = meta.get("files") or []
+    if legacy:
+        target = meta.get("target_pak") or "default_other.pak"
+        return {target: list(legacy)}
+    return {}
+
+
+def get_mod_game_files(meta):
+    """Return [rel_path_from_game_dir, ...] for loose files under root/..."""
+    if meta.get("type") != "file_overlay":
+        return []
+    return list(meta.get("game_files") or [])
+
+
+def count_mod_files(meta):
+    pak_total = sum(len(v) for v in get_mod_pak_files(meta).values())
+    game_total = len(get_mod_game_files(meta))
+    return pak_total + game_total
+
+
+def _resolve_stored_pak_file(mod_dir, pak_name, rel):
+    """Locate a stored pak file on disk (supports both new paks/<pak>/ and legacy files/)."""
+    p_new = os.path.join(mod_dir, "paks", pak_name, rel.replace("/", os.sep))
+    if os.path.isfile(p_new):
+        return p_new
+    p_legacy = os.path.join(mod_dir, "files", rel.replace("/", os.sep))
+    if os.path.isfile(p_legacy):
+        return p_legacy
+    return None
+
+
 def list_mods():
     """Return list of mod metadata dicts in load order, each with 'enabled' and '_dir'."""
     order = load_order_data()
@@ -115,11 +160,10 @@ def list_mods():
     return out
 
 
-def _load_pak_index(pak_path=None):
-    p = pak_path or BACKUP_OTHER_PAK
-    if not os.path.isfile(p):
+def _load_single_pak_index(pak_path):
+    if not pak_path or not os.path.isfile(pak_path):
         return [], {}
-    with zipfile.ZipFile(p, "r") as z:
+    with zipfile.ZipFile(pak_path, "r") as z:
         names = [n for n in z.namelist() if not n.endswith("/")]
     by_base = {}
     for n in names:
@@ -128,36 +172,117 @@ def _load_pak_index(pak_path=None):
     return names, by_base
 
 
-def _normalize_internal_path(rel_path, pak_index=None):
+def _load_pak_indexes(pak_path=None):
+    """Load filename lookup indexes for default_other.pak, default_ssl.pak, and resources.pak."""
+    indexes = {}
+    other_p = pak_path or BACKUP_OTHER_PAK
+    pak_dir = os.path.dirname(other_p) if other_p and os.path.isfile(other_p) else BACKUP_DIR
+
+    # Locate sibling paks either next to pak_path (backup/ or game dir) or in BACKUP_DIR
+    candidates = {
+        "default_other.pak": [other_p, os.path.join(BACKUP_DIR, "default_other.pak")],
+        "default_ssl.pak": [os.path.join(pak_dir, "default_ssl.pak"), os.path.join(BACKUP_DIR, "default_ssl.pak")],
+        "resources.pak": [
+            os.path.join(pak_dir, "resources.pak"),
+            os.path.join(os.path.dirname(pak_dir), "resources.pak"),
+            os.path.join(BACKUP_DIR, "resources.pak"),
+        ],
+    }
+    for name, paths in candidates.items():
+        chosen = next((p for p in paths if p and os.path.isfile(p)), None)
+        indexes[name] = _load_single_pak_index(chosen)
+    return indexes
+
+
+def _lookup_in_index(low_parts, pak_index):
+    if not pak_index:
+        return None
+    _, by_base = pak_index
+    base = low_parts[-1]
+    candidates = by_base.get(base, [])
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        for k in range(len(low_parts), 0, -1):
+            suffix = "/" + "/".join(low_parts[-k:])
+            hits = [c for c in candidates if ("/" + c.lower()).endswith(suffix)]
+            if len(hits) == 1:
+                return hits[0]
+    return None
+
+
+def _detect_pak_marker(segment_low):
+    """Detect explicit pak target folder names like 'ADD_TO_default_ssl.pak' or 'default_other'."""
+    for pak_name, stem in (
+        ("default_ssl.pak", "default_ssl"),
+        ("default_other.pak", "default_other"),
+        ("resources.pak", "resources"),
+    ):
+        if segment_low == stem or segment_low == pak_name or segment_low.endswith("_" + stem) or segment_low.endswith("_" + pak_name):
+            return pak_name
+    return None
+
+
+def _classify_entry(rel_path, pak_indexes=None):
+    """Classify an archive/folder entry into ('game', rel) or ('pak', pak_name, internal_path) or None."""
     p = rel_path.replace("\\", "/").lstrip("/")
     parts = [x for x in p.split("/") if x and x != "."]
     if not parts:
         return None
-    if "__MACOSX" in parts or parts[-1].startswith("._"):
-        return None
-    if parts[-1].lower().endswith(IGNORE_EXTS):
+    if "__MACOSX" in parts or parts[-1].startswith("._") or parts[-1].lower() in SYSTEM_JUNK:
         return None
     low = [x.lower() for x in parts]
+    fname_low = low[-1]
+
+    # 1. Loose game files under root/... (excluding root/paks/...)
+    if "root" in low:
+        ridx = low.index("root")
+        rest = parts[ridx + 1:]
+        if rest and rest[0].lower() != "paks":
+            return ("game", "root/" + "/".join(rest))
+
+    # Ignore scripts / docs / images outside root/...
+    if fname_low.endswith(IGNORE_EXTS):
+        return None
+
+    # 2. Explicit target pak folder prefix (e.g. ADD_TO_default_ssl.pak/ssl/..., default_other/ssl/...)
+    for i, seg in enumerate(low[:-1]):
+        pak_name = _detect_pak_marker(seg)
+        if pak_name and i + 1 < len(parts):
+            sub = parts[i + 1:]
+            return ("pak", pak_name, "/".join(sub))
+
+    # 3. Auto-detect by extension (.sslbin -> default_ssl.pak, .resource -> resources.pak)
+    if fname_low.endswith(".sslbin"):
+        if "ssl" in low:
+            return ("pak", "default_ssl.pak", "/".join(parts[low.index("ssl"):]))
+        hit = _lookup_in_index(low, (pak_indexes or {}).get("default_ssl.pak"))
+        if hit:
+            return ("pak", "default_ssl.pak", hit)
+        return ("pak", "default_ssl.pak", "/".join(parts))
+
+    if fname_low.endswith(".resource"):
+        if "ssl" in low:
+            return ("pak", "resources.pak", "/".join(parts[low.index("ssl"):]))
+        hit = _lookup_in_index(low, (pak_indexes or {}).get("resources.pak"))
+        if hit:
+            return ("pak", "resources.pak", hit)
+        return ("pak", "resources.pak", "/".join(parts))
+
+    # 4. Standard default_other.pak paths
     if "ssl" in low:
-        idx = low.index("ssl")
-        return "/".join(parts[idx:])
-    for anchor in ("default_other", "files"):
-        if anchor in low:
-            idx = low.index(anchor)
-            if idx + 1 < len(parts):
-                return "/".join(parts[idx + 1:])
-    if pak_index:
-        _, by_base = pak_index
-        base = low[-1]
-        candidates = by_base.get(base, [])
-        if len(candidates) == 1:
-            return candidates[0]
-        if len(candidates) > 1:
-            for k in range(len(low), 0, -1):
-                suffix = "/" + "/".join(low[-k:])
-                hits = [c for c in candidates if ("/" + c.lower()).endswith(suffix)]
-                if len(hits) == 1:
-                    return hits[0]
+        return ("pak", "default_other.pak", "/".join(parts[low.index("ssl"):]))
+    if "files" in low:
+        idx = low.index("files")
+        if idx + 1 < len(parts):
+            return ("pak", "default_other.pak", "/".join(parts[idx + 1:]))
+
+    # 5. Fallback lookup across pak indexes (default_other first, then resources, then default_ssl)
+    if pak_indexes:
+        for pak_name in SUPPORTED_PAKS:
+            hit = _lookup_in_index(low, pak_indexes.get(pak_name))
+            if hit:
+                return ("pak", pak_name, hit)
     return None
 
 
@@ -200,23 +325,16 @@ def _import_ssl_patch_from_map(manifest, rel_files, source=""):
     return meta
 
 
-def _save_file_overlay_mod(name, file_map, source=""):
-    ensure_mods_dir()
-    mod_id = _unique_mod_id(name)
-    mod_dir = os.path.join(MODS_DIR, mod_id)
-    files_dir = os.path.join(mod_dir, "files")
-    os.makedirs(files_dir, exist_ok=True)
-    for rel, data in file_map.items():
-        dst = os.path.join(files_dir, rel.replace("/", os.sep))
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(dst, "wb") as f:
-            f.write(data)
+def _finalize_file_overlay_mod(mod_id, mod_dir, name, pak_files, game_files, source=""):
+    clean_paks = {k: sorted(set(v)) for k, v in pak_files.items() if v}
+    clean_game = sorted(set(game_files))
     meta = {
         "id": mod_id,
         "name": name,
         "type": "file_overlay",
-        "target_pak": "default_other.pak",
-        "files": sorted(file_map.keys()),
+        "pak_files": clean_paks,
+        "game_files": clean_game,
+        "files": clean_paks.get("default_other.pak", []),
         "source": source,
         "imported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -228,14 +346,13 @@ def _save_file_overlay_mod(name, file_map, source=""):
 
 
 def import_mod_from_zip(zip_path, mod_name=None, pak_path=None):
-    """Import either an ssl_patch mod (with mod.json) or a regular file_overlay mod from a .zip."""
+    """Import an ssl_patch mod or a multi-pak / loose-file file_overlay mod from a .zip (streaming)."""
     if not os.path.isfile(zip_path):
         raise ValueError(f"Файл не найден: {zip_path}")
     base_name = mod_name or os.path.splitext(os.path.basename(zip_path))[0]
 
     with zipfile.ZipFile(zip_path, "r") as z:
         infos = [i for i in z.infolist() if not i.is_dir() and "__MACOSX" not in i.filename]
-        # Check for declarative ssl_patch mod.json
         manifest_info = next((i for i in infos if i.filename.replace("\\", "/").split("/")[-1] == "mod.json"), None)
         if manifest_info is not None:
             manifest = json.loads(z.read(manifest_info).decode("utf-8"))
@@ -250,34 +367,56 @@ def import_mod_from_zip(zip_path, mod_name=None, pak_path=None):
                             rel_files[rel] = z.read(i)
                 return _import_ssl_patch_from_map(manifest, rel_files, source=zip_path)
 
-        # Otherwise treat as regular Nexus file_overlay mod
-        pak_index = _load_pak_index(pak_path)
-        extracted = {}
+        pak_indexes = _load_pak_indexes(pak_path=pak_path)
+        plan = []
         has_raw_pak = []
         for i in infos:
             if i.filename.lower().endswith(".pak"):
                 has_raw_pak.append(i.filename)
                 continue
-            norm = _normalize_internal_path(i.filename, pak_index=pak_index)
-            if norm:
-                extracted[norm] = z.read(i)
+            cls = _classify_entry(i.filename, pak_indexes=pak_indexes)
+            if cls:
+                plan.append((i, cls))
 
-    if not extracted:
-        if has_raw_pak:
-            raise ValueError(
-                f"Архив содержит готовый .pak ({', '.join(has_raw_pak)}), а не отдельные файлы."
-            )
-        raise ValueError("В архиве не найдены файлы для default_other.pak или mod.json (ssl_patch).")
-    return _save_file_overlay_mod(base_name, extracted, source=zip_path)
+        if not plan:
+            if has_raw_pak:
+                raise ValueError(
+                    f"Архив содержит готовый .pak ({', '.join(has_raw_pak)}), а не отдельные файлы."
+                )
+            raise ValueError("В архиве не найдены файлы для .pak, папки root/... или mod.json (ssl_patch).")
+
+        ensure_mods_dir()
+        mod_id = _unique_mod_id(base_name)
+        mod_dir = os.path.join(MODS_DIR, mod_id)
+        os.makedirs(mod_dir, exist_ok=True)
+        pak_files = {}
+        game_files = []
+        try:
+            for info, cls in plan:
+                if cls[0] == "game":
+                    rel = cls[1]
+                    dst = os.path.join(mod_dir, "game_files", rel.replace("/", os.sep))
+                    game_files.append(rel)
+                else:
+                    _, pak_name, rel = cls
+                    dst = os.path.join(mod_dir, "paks", pak_name, rel.replace("/", os.sep))
+                    pak_files.setdefault(pak_name, []).append(rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with z.open(info, "r") as src_f, open(dst, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f, length=1024 * 1024)
+        except Exception:
+            shutil.rmtree(mod_dir, ignore_errors=True)
+            raise
+
+    return _finalize_file_overlay_mod(mod_id, mod_dir, base_name, pak_files, game_files, source=zip_path)
 
 
 def import_mod_from_folder(folder_path, mod_name=None, pak_path=None):
-    """Import either an ssl_patch mod (with mod.json) or a regular file_overlay mod from a folder."""
+    """Import an ssl_patch mod or a multi-pak / loose-file file_overlay mod from a folder."""
     if not os.path.isdir(folder_path):
         raise ValueError(f"Папка не найдена: {folder_path}")
     base_name = mod_name or os.path.basename(os.path.normpath(folder_path))
 
-    # Check for declarative ssl_patch mod.json at root (or 1 level down)
     for root_dir, _, files in os.walk(folder_path):
         if "mod.json" in files:
             mp = os.path.join(root_dir, "mod.json")
@@ -295,8 +434,8 @@ def import_mod_from_folder(folder_path, mod_name=None, pak_path=None):
                 return _import_ssl_patch_from_map(manifest, rel_files, source=folder_path)
             break
 
-    pak_index = _load_pak_index(pak_path)
-    extracted = {}
+    pak_indexes = _load_pak_indexes(pak_path=pak_path)
+    plan = []
     has_raw_pak = []
     for root_dir, _, files in os.walk(folder_path):
         for fn in files:
@@ -305,16 +444,38 @@ def import_mod_from_folder(folder_path, mod_name=None, pak_path=None):
             if fn.lower().endswith(".pak"):
                 has_raw_pak.append(rel)
                 continue
-            norm = _normalize_internal_path(rel, pak_index=pak_index)
-            if norm:
-                with open(full, "rb") as f:
-                    extracted[norm] = f.read()
+            cls = _classify_entry(rel, pak_indexes=pak_indexes)
+            if cls:
+                plan.append((full, cls))
 
-    if not extracted:
+    if not plan:
         if has_raw_pak:
             raise ValueError(f"В папке найден готовый .pak ({', '.join(has_raw_pak)}), а не отдельные файлы.")
-        raise ValueError("В папке не найдены файлы для default_other.pak или mod.json (ssl_patch).")
-    return _save_file_overlay_mod(base_name, extracted, source=folder_path)
+        raise ValueError("В папке не найдены файлы для .pak, папки root/... или mod.json (ssl_patch).")
+
+    ensure_mods_dir()
+    mod_id = _unique_mod_id(base_name)
+    mod_dir = os.path.join(MODS_DIR, mod_id)
+    os.makedirs(mod_dir, exist_ok=True)
+    pak_files = {}
+    game_files = []
+    try:
+        for full, cls in plan:
+            if cls[0] == "game":
+                rel = cls[1]
+                dst = os.path.join(mod_dir, "game_files", rel.replace("/", os.sep))
+                game_files.append(rel)
+            else:
+                _, pak_name, rel = cls
+                dst = os.path.join(mod_dir, "paks", pak_name, rel.replace("/", os.sep))
+                pak_files.setdefault(pak_name, []).append(rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(full, dst)
+    except Exception:
+        shutil.rmtree(mod_dir, ignore_errors=True)
+        raise
+
+    return _finalize_file_overlay_mod(mod_id, mod_dir, base_name, pak_files, game_files, source=folder_path)
 
 
 def set_mod_enabled(mod_id, enabled):
@@ -350,10 +511,11 @@ def delete_mod(mod_id):
 
 
 def collect_enabled_mods():
-    """Return (overlay_bytes, file_owners, enabled_ssl_patch_mods, enabled_mod_ids)."""
+    """Return (pak_overlays, file_owners, game_files_map, enabled_ssl_patch_mods, enabled_mod_ids)."""
     mods = list_mods()
-    overlay = {}
+    pak_overlays = {p: {} for p in SUPPORTED_PAKS}
     owners = {}
+    game_files_map = {}
     ssl_mods = []
     enabled_ids = []
     for m in mods:
@@ -363,49 +525,60 @@ def collect_enabled_mods():
         if m["type"] == "ssl_patch":
             ssl_mods.append(m)
         else:
-            files_dir = os.path.join(m["_dir"], "files")
-            for rel in m.get("files", []):
-                fp = os.path.join(files_dir, rel.replace("/", os.sep))
+            for pak_name, rels in get_mod_pak_files(m).items():
+                if pak_name not in pak_overlays:
+                    pak_overlays[pak_name] = {}
+                for rel in rels:
+                    fp = _resolve_stored_pak_file(m["_dir"], pak_name, rel)
+                    if fp:
+                        with open(fp, "rb") as f:
+                            pak_overlays[pak_name][rel] = f.read()
+                        owners.setdefault((pak_name, rel), []).append(m["name"])
+            for rel in get_mod_game_files(m):
+                fp = os.path.join(m["_dir"], "game_files", rel.replace("/", os.sep))
                 if os.path.isfile(fp):
-                    with open(fp, "rb") as f:
-                        overlay[rel] = f.read()
-                    owners.setdefault(rel, []).append(m["name"])
-    return overlay, owners, ssl_mods, enabled_ids
+                    game_files_map[rel] = fp
+                    owners.setdefault(("root", rel), []).append(m["name"])
+    return pak_overlays, owners, game_files_map, ssl_mods, enabled_ids
 
 
 def analyze_conflicts(ssl_patch_paths_by_name=None):
-    """Analyze overlaps across enabled file_overlay mods and dynamic ssl_patch mods."""
+    """Analyze overlaps across enabled file_overlay mods (all paks + root/) and dynamic ssl_patch mods."""
     mods = list_mods()
     owners = {}
     for m in mods:
         if not m["enabled"] or m["type"] != "file_overlay":
             continue
-        for rel in m.get("files", []):
-            owners.setdefault(rel, []).append(m["name"])
+        for pak_name, rels in get_mod_pak_files(m).items():
+            for rel in rels:
+                owners.setdefault((pak_name, rel), []).append(m["name"])
+        for rel in get_mod_game_files(m):
+            owners.setdefault(("root", rel), []).append(m["name"])
 
     patch_map = {}
     for mname, paths in (ssl_patch_paths_by_name or {}).items():
         for p in paths:
-            patch_map.setdefault(p, []).append(mname)
+            patch_map.setdefault(("default_other.pak", p), []).append(mname)
 
     report = []
-    for path, mod_names in sorted(owners.items()):
-        patchers = patch_map.get(path, [])
+    for (target, path), mod_names in sorted(owners.items()):
+        patchers = patch_map.get((target, path), [])
+        display_path = path if target == "default_other.pak" else f"[{target}] {path}"
         if len(mod_names) > 1:
             winner = mod_names[-1]
             if patchers:
                 winner = f"{winner} + {', '.join(patchers)} (динамически поверх)"
             report.append({
-                "path": path,
+                "path": display_path,
                 "mods": mod_names + patchers,
                 "winner": winner,
                 "kind": "conflict",
             })
         elif patchers:
             report.append({
-                "path": path,
+                "path": display_path,
                 "mods": mod_names + patchers,
-                "winner": f"{mod_names[0]} + {', '.join(patchers)} (совместимое наложение)",
+                "winner": f"{mod_names[0]} + {', '.join(patchers)} (совместимо)",
                 "kind": "auto_merge",
             })
     return report
