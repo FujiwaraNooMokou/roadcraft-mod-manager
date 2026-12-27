@@ -1,35 +1,31 @@
 # RoadCraft Mod Manager
 
-Универсальный десктопный менеджер модов для **RoadCraft** (Windows, Python 3.10+, без сторонних зависимостей).
+> **Disclaimer:** Built for personal use and provided **"as is"** with no guarantees. Open-source under the **MIT License** — feel free to fork and improve it.
 
-## Возможности
+A lightweight desktop mod manager (Python / Tkinter, zero external dependencies) for **RoadCraft**.  
+UI defaults to **English** with an instant **EN / RU** toggle in the header.
 
-- **Управление `.pak` без ручного WinRAR/7-Zip:** пересобирает `default_other.pak`, `default_ssl.pak`, `resources.pak` (поддерживает и несжатые, и сжатые DEFLATE-записи) и автоматически генерирует `.pak.cache`.
-- **Поддержка двух типов модов:**
-  - **Файловые моды с Nexus Mods** (`.zip` или папка для `default_other.pak` — включая «короткие» архивы без префикса `ssl/...`, пути определяются автоматически);
-  - **Динамические SSL-моды** (с манифестом `mod.json` типа `ssl_patch`, например [**Route Autopilot**](https://github.com/FujiwaraNooMokou/roadcraft-route-autopilot) — компилируются под актуальную версию игры и точечно патчат файлы поверх остальных модов без перезаписи).
-- **Защита от обновлений Steam:** автоматически обнаруживает обновление игры, проверяет формат `.cache`, обновляет `backup/` свежими оригиналами и пересобирает моды до касания файлов игры.
-- **Безопасный откат («Вернуть оригиналы»):** восстанавливает чистые `.pak` + `.cache` из `backup/` и никогда не откатит обновлённую игру старым бэкапом.
-- **Анализ конфликтов:** показывает совпадения файлов между модами, порядок загрузки (`↑`/`↓`) и совместимые наложения.
-- **Вкладка «Сейвы и бэкапы»:** автопоиск слотов `SLOT_*`, создание сжатых снимков с метками и списком активных модов, восстановление с автоматическим страховочным бэкапом.
-- **Кнопка запуска игры** через Steam (`AppID 2104890`).
+## Features
 
-## Быстрый старт
+- **Safe vanilla backup & game update detection:** Backs up clean `.pak` files before patching and never overwrites a newer Steam update with an older backup. One-click restore to vanilla.
+- **Multi-`.pak` & loose `root/...` file support:**
+  - `default_other.pak` overrides (including shortened Nexus vehicle paths and DEFLATE-compressed entries)
+  - `default_ssl.pak` & `resources.pak` overrides (e.g. `ADD_TO_default_ssl.pak/...`, `.sslbin`, `.resource`)
+  - Loose game files under `root/...` (e.g. `root/rollon_minimap/*.png`) — synced on apply and cleanly removed on disable/restore
+  - Declarative dynamic `ssl_patch` mods like [Route Autopilot](https://github.com/FujiwaraNooMokou/roadcraft-route-autopilot)
+- **Load order & conflict inspector:** Shows file overlaps across all `.pak` archives and `root/` before applying.
+- **Automatic `.pak.cache` regeneration** and running-game safety guard.
+- **Save Backup Manager:** Auto-detects Steam saves, creates labeled `.zip` snapshots with the active mod list, and safely restores them (with an automatic pre-restore safety backup).
+- **Quick Launch** button for Steam.
 
-1. Убедитесь, что установлен **Python 3.10+** (добавлен в `PATH`).
-2. Скачайте `roadcraft-mod-manager-v1.0.0.zip` со страницы [Releases](https://github.com/FujiwaraNooMokou/roadcraft-mod-manager/releases) и распакуйте.
-3. Запустите `RoadCraftModManager.bat` двойным кликом.
-4. При необходимости укажите папку игры через **«Обзор...»**.
-5. Добавьте моды через **«+ ZIP»** или **«+ Папка»** (например, [Route Autopilot](https://github.com/FujiwaraNooMokou/roadcraft-route-autopilot/releases) или моды с Nexus), отметьте нужные галочкой и нажмите **«Применить в игру»** (игра должна быть закрыта).
+## Requirements
 
-Также доступен CLI:
-```powershell
-powershell -ExecutionPolicy Bypass -File tools/mod.ps1 status
-powershell -ExecutionPolicy Bypass -File tools/mod.ps1 check
-powershell -ExecutionPolicy Bypass -File tools/mod.ps1 install
-powershell -ExecutionPolicy Bypass -File tools/mod.ps1 uninstall
-```
+- **Windows**
+- **Python 3.10+** (standard installer from [python.org](https://www.python.org/downloads/) — no `pip` packages needed)
 
-## Дисклеймер
+## Quick Start
 
-Неофициальный инструмент сообщества. Не содержит оригинальных файлов игры и не связан с Saber Interactive или Focus Entertainment.
+1. Download `roadcraft-mod-manager-v1.2.0.zip` from [Releases](https://github.com/FujiwaraNooMokou/roadcraft-mod-manager/releases) and extract it anywhere outside the game folder.
+2. Run `RoadCraftModManager.bat`.
+3. Click **+ ZIP** or **+ Folder** to import mods (for example, [Route Autopilot](https://github.com/FujiwaraNooMokou/roadcraft-route-autopilot/releases)).
+4. Enable desired mods and click **Apply to game** (or **Restore vanilla** to revert all changes).
